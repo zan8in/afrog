@@ -3,9 +3,11 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -465,6 +467,265 @@ func TestSendServerChanFormAndBusinessCode(t *testing.T) {
 	if !strings.Contains(body, "%E6%A0%87%E9%A2%98") { // “标题” 的 urlencoded
 		t.Fatalf("title should be url-encoded: %q", body)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestResolveServerChanEndpoint(t *testing.T) {
+	validCases := []struct {
+		name    string
+		sendkey string
+		wantURL string
+	}{
+		{
+			name:    "Max SendKey preserves case",
+			sendkey: "scx-12345-AbCdEfGhIjKlMnOpQrStUvWx",
+			wantURL: "https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send",
+		},
+		{
+			name:    "Max SendKey trims whitespace",
+			sendkey: "  scx-12345-AbCdEfGhIjKlMnOpQrStUvWx  ",
+			wantURL: "https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send",
+		},
+		{
+			name:    "Max SendKey single digit uid",
+			sendkey: "scx-1-a",
+			wantURL: "https://1.max.ft07.com/scx-1-a.send",
+		},
+		{
+			name:    "Max SendKey 20 digit uid",
+			sendkey: "scx-12345678901234567890-AbC",
+			wantURL: "https://12345678901234567890.max.ft07.com/scx-12345678901234567890-AbC.send",
+		},
+		{
+			name:    "SC3 SendKey",
+			sendkey: "sctp12345tAbCdEf",
+			wantURL: "https://12345.push.ft07.com/send/sctp12345tAbCdEf.send",
+		},
+		{
+			name:    "SC3 SendKey trims whitespace",
+			sendkey: "  sctp12345tAbCdEf  ",
+			wantURL: "https://12345.push.ft07.com/send/sctp12345tAbCdEf.send",
+		},
+		{
+			name:    "Turbo SendKey",
+			sendkey: "SCT12345TAbCdEf",
+			wantURL: "https://sctapi.ftqq.com/SCT12345TAbCdEf.send",
+		},
+		{
+			name:    "Turbo SendKey trims whitespace",
+			sendkey: "  SCT12345TAbCdEf  ",
+			wantURL: "https://sctapi.ftqq.com/SCT12345TAbCdEf.send",
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveServerChanEndpoint(tc.sendkey)
+			if err != nil {
+				t.Fatalf("resolveServerChanEndpoint(%q) unexpected error: %v", tc.sendkey, err)
+			}
+			if got != tc.wantURL {
+				t.Fatalf("resolveServerChanEndpoint(%q) = %q, want %q", tc.sendkey, got, tc.wantURL)
+			}
+		})
+	}
+
+	invalidKeys := []string{
+		"",
+		"   ",
+		"scx-0-abc",
+		"scx-01-abc",
+		"scx-abc-def",
+		"scx-1-",
+		"scx-1",
+		"scx-123456789012345678901-abc",
+		"sctpabc",
+		"sctp12345",
+		"sctptAbc",
+	}
+
+	for _, key := range invalidKeys {
+		t.Run("invalid_"+key, func(t *testing.T) {
+			got, err := resolveServerChanEndpoint(key)
+			if err == nil {
+				t.Fatalf("resolveServerChanEndpoint(%q) = %q, want error", key, got)
+			}
+			if got != "" {
+				t.Fatalf("expected empty endpoint on error, got %q", got)
+			}
+			trimmed := strings.TrimSpace(key)
+			if trimmed != "" && strings.Contains(err.Error(), trimmed) {
+				t.Fatalf("error message leaked sendkey: %v", err)
+			}
+			if strings.Contains(err.Error(), "sctapi.ftqq.com") {
+				t.Fatalf("error message should not reference fallback domain: %v", err)
+			}
+		})
+	}
+}
+
+func TestSendServerChanRoutingAndPayload(t *testing.T) {
+	t.Run("routes Max SC3 and Turbo with exact URL and payload", func(t *testing.T) {
+		var (
+			gotMethod      string
+			gotContentType string
+			gotForm        url.Values
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			gotMethod = r.Method
+			gotContentType = r.Header.Get("Content-Type")
+			gotForm, _ = url.ParseQuery(string(raw))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		srvURL, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatalf("parse srv url: %v", err)
+		}
+
+		var gotOutboundURL string
+		oldClient := httpClient
+		httpClient = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotOutboundURL = req.URL.String()
+				cloned := req.Clone(req.Context())
+				cloned.URL.Scheme = srvURL.Scheme
+				cloned.URL.Host = srvURL.Host
+				cloned.Host = srvURL.Host
+				return srv.Client().Transport.RoundTrip(cloned)
+			}),
+		}
+		t.Cleanup(func() { httpClient = oldClient })
+
+		cases := []struct {
+			sendkey string
+			wantURL string
+		}{
+			{
+				sendkey: "scx-12345-AbCdEfGhIjKlMnOpQrStUvWx",
+				wantURL: "https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send",
+			},
+			{
+				sendkey: "sctp12345tAbCdEf",
+				wantURL: "https://12345.push.ft07.com/send/sctp12345tAbCdEf.send",
+			},
+			{
+				sendkey: "SCT12345TAbCdEf",
+				wantURL: "https://sctapi.ftqq.com/SCT12345TAbCdEf.send",
+			},
+		}
+
+		for _, tc := range cases {
+			gotOutboundURL = ""
+			gotMethod = ""
+			gotContentType = ""
+			gotForm = nil
+
+			ch := Channel{Type: ChannelServerChan, Target: tc.sendkey}
+			msg := Message{Title: "afrog 告警", Lines: []string{"目标：https://example.com", "级别：HIGH"}}
+			if err := sendChannel(context.Background(), ch, msg); err != nil {
+				t.Fatalf("sendChannel(%q): %v", tc.sendkey, err)
+			}
+			if gotOutboundURL != tc.wantURL {
+				t.Fatalf("outbound URL = %q, want %q", gotOutboundURL, tc.wantURL)
+			}
+			if gotMethod != http.MethodPost {
+				t.Fatalf("method = %q, want POST", gotMethod)
+			}
+			if !strings.Contains(gotContentType, "application/x-www-form-urlencoded") {
+				t.Fatalf("content-type = %q", gotContentType)
+			}
+			if gotForm.Get("title") != "afrog 告警" {
+				t.Fatalf("form title = %q, want %q", gotForm.Get("title"), "afrog 告警")
+			}
+			if gotForm.Get("desp") != "目标：https://example.com\n\n级别：HIGH" {
+				t.Fatalf("form desp = %q", gotForm.Get("desp"))
+			}
+		}
+	})
+
+	t.Run("invalid scx keys fail without HTTP request or key leak", func(t *testing.T) {
+		reqCount := 0
+		oldClient := httpClient
+		httpClient = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				reqCount++
+				return nil, errors.New("unexpected network call")
+			}),
+		}
+		t.Cleanup(func() { httpClient = oldClient })
+
+		for _, badKey := range []string{"scx-0-abc", "scx-abc-def", "scx-1-", "scx-1"} {
+			err := sendChannel(context.Background(),
+				Channel{Type: ChannelServerChan, Target: badKey},
+				Message{Title: "t", Lines: []string{"b"}})
+			if err == nil {
+				t.Fatalf("sendChannel(%q) expected error, got nil", badKey)
+			}
+			if strings.Contains(err.Error(), badKey) {
+				t.Fatalf("error leaked sendkey %q: %v", badKey, err)
+			}
+		}
+		if reqCount != 0 {
+			t.Fatalf("expected 0 HTTP requests for invalid keys, got %d", reqCount)
+		}
+	})
+
+	t.Run("transport error does not leak sendkey", func(t *testing.T) {
+		const secretKey = "scx-12345-AbCdEfGhIjKlMnOpQrStUvWx"
+		oldClient := httpClient
+		httpClient = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, errors.New("dial tcp: connection refused")
+			}),
+		}
+		t.Cleanup(func() { httpClient = oldClient })
+
+		err := sendChannel(context.Background(),
+			Channel{Type: ChannelServerChan, Target: secretKey},
+			Message{Title: "t", Lines: []string{"b"}})
+		if err == nil {
+			t.Fatal("expected transport error, got nil")
+		}
+		if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "max.ft07.com") {
+			t.Fatalf("transport error leaked sendkey or endpoint URL: %v", err)
+		}
+	})
+
+	t.Run("business error code is rejected", func(t *testing.T) {
+		srv, _ := newCaptureServer(t, http.StatusOK, `{"code":40001,"message":"invalid sendkey"}`)
+		srvURL, _ := url.Parse(srv.URL)
+		oldClient := httpClient
+		httpClient = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				cloned := req.Clone(req.Context())
+				cloned.URL.Scheme = srvURL.Scheme
+				cloned.URL.Host = srvURL.Host
+				cloned.Host = srvURL.Host
+				return srv.Client().Transport.RoundTrip(cloned)
+			}),
+		}
+		t.Cleanup(func() { httpClient = oldClient })
+
+		err := sendChannel(context.Background(),
+			Channel{Type: ChannelServerChan, Target: "scx-12345-AbCdEfGhIjKlMnOpQrStUvWx"},
+			Message{Title: "t", Lines: []string{"b"}})
+		if err == nil || !strings.Contains(err.Error(), "40001") {
+			t.Fatalf("expected business error 40001, got %v", err)
+		}
+	})
 }
 
 func TestDoRequestRejectsNonHTTPScheme(t *testing.T) {

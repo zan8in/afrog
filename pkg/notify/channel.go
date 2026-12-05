@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -129,11 +131,47 @@ func sendWecom(ch Channel, msg Message) error {
 	return w.SendMarkdown(msg.Title, msg.Lines)
 }
 
-// serverChanBase 是 Server 酱的接口前缀。抽成变量便于测试指向本地服务。
+// serverChanBase 是 Server 酱 Turbo 版的接口前缀。抽成变量便于测试指向本地服务。
 var serverChanBase = "https://sctapi.ftqq.com"
 
+var (
+	serverChanMaxPattern = regexp.MustCompile(`^scx-([1-9][0-9]{0,19})-(.+)$`)
+	serverChanSC3Pattern = regexp.MustCompile(`^sctp(\d+)t`)
+)
+
+// resolveServerChanEndpoint 按 SendKey 前缀解析 Server 酱推送地址：
+//   - scx-<uid>-<secret>（区分大小写）-> https://<uid>.max.ft07.com/<sendkey>.send
+//   - sctp<uid>t...                     -> https://<uid>.push.ft07.com/send/<sendkey>.send
+//   - 其他（如 Turbo 版 SCT...）         -> <serverChanBase>/<sendkey>.send
+//
+// 格式非法的 scx- / sctp SendKey 直接报错，不回退到 Turbo 域名，且错误信息不回显 SendKey。
+func resolveServerChanEndpoint(sendkey string) (string, error) {
+	key := strings.TrimSpace(sendkey)
+	if key == "" {
+		return "", errors.New("serverchan sendkey is empty")
+	}
+	if strings.HasPrefix(key, "scx-") {
+		m := serverChanMaxPattern.FindStringSubmatch(key)
+		if m == nil {
+			return "", errors.New("invalid serverchan max sendkey format")
+		}
+		return "https://" + m[1] + ".max.ft07.com/" + url.PathEscape(key) + ".send", nil
+	}
+	if strings.HasPrefix(key, "sctp") {
+		m := serverChanSC3Pattern.FindStringSubmatch(key)
+		if m == nil {
+			return "", errors.New("invalid serverchan3 sendkey format")
+		}
+		return "https://" + m[1] + ".push.ft07.com/send/" + url.PathEscape(key) + ".send", nil
+	}
+	return serverChanBase + "/" + url.PathEscape(key) + ".send", nil
+}
+
 func sendServerChan(ctx context.Context, ch Channel, msg Message) error {
-	endpoint := serverChanBase + "/" + url.PathEscape(ch.Target) + ".send"
+	endpoint, err := resolveServerChanEndpoint(ch.Target)
+	if err != nil {
+		return err
+	}
 
 	form := url.Values{}
 	form.Set("title", msg.Title)
@@ -142,7 +180,11 @@ func sendServerChan(ctx context.Context, ch Channel, msg Message) error {
 	status, raw, err := doRequest(ctx, http.MethodPost, endpoint,
 		"application/x-www-form-urlencoded; charset=utf-8", []byte(form.Encode()))
 	if err != nil {
-		return err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			return fmt.Errorf("serverchan request failed: %w", urlErr.Err)
+		}
+		return errors.New("serverchan request failed")
 	}
 	if status >= http.StatusBadRequest {
 		return fmt.Errorf("serverchan http %d: %s", status, snippet(raw))
