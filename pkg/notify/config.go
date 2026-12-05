@@ -62,7 +62,7 @@ type Channel struct {
 	//   feishu     机器人 webhook 完整 URL
 	//   dingtalk   机器人 access_token
 	//   wecom      机器人 key
-	//   serverchan SendKey
+	//   serverchan SendKey（支持 Turbo / Server酱³ / Server酱 Max）
 	Target string `json:"target"`
 	// AtMobiles / AtAll 仅钉钉、企微生效。
 	AtMobiles []string `json:"at_mobiles,omitempty"`
