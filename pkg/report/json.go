@@ -215,10 +215,18 @@ func (jr *JsonReport) JsonContent() *JsonResult {
 
 	if len(rst.AllPocResult) > 0 && jr.JsonAll {
 		for _, pocResult := range rst.AllPocResult {
-			jresult.PocResult = append(jresult.PocResult, JsonReqResp{
-				Request:  string(pocResult.ResultRequest.Raw),
-				Response: utils.Str2UTF8(string(pocResult.ResultResponse.Raw)),
-			})
+			if pocResult == nil {
+				continue
+			}
+
+			reqResp := JsonReqResp{}
+			if pocResult.ResultRequest != nil {
+				reqResp.Request = string(pocResult.ResultRequest.Raw)
+			}
+			if pocResult.ResultResponse != nil {
+				reqResp.Response = utils.Str2UTF8(string(pocResult.ResultResponse.Raw))
+			}
+			jresult.PocResult = append(jresult.PocResult, reqResp)
 		}
 	}
 
