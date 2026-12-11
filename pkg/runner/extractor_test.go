@@ -101,6 +101,31 @@ func TestTypedExtractorJSON(t *testing.T) {
 	}
 }
 
+// JSON integers used to be decoded as float64, so a large id rendered as
+// 1.234567e+06 when substituted into a later request via {{id}}.
+func TestTypedExtractorJSONIntegerKeepsDigits(t *testing.T) {
+	c := newExtractorChecker()
+	c.VariableMap["response"].(*proto.Response).Body = []byte(`{"data":{"id":1234567,"ratio":0.5,"ids":[10000000,2]}}`)
+	c.UpdateVariableMapExtractor([]poc.Extractors{
+		{Name: "id", Type: "json", Path: "data.id"},
+		{Name: "ratio", Type: "json", Path: "data.ratio"},
+		{Name: "ids", Type: "json", Path: "data.ids"},
+	})
+
+	if got := setVariableMap("/api/user/{{id}}", c.VariableMap); got != "/api/user/1234567" {
+		t.Fatalf("rendered path = %q, want /api/user/1234567", got)
+	}
+	if got, err := c.CustomLib.RunEval("id == 1234567", c.VariableMap); err != nil || got.Value() != true {
+		t.Fatalf("id == 1234567 = %v, %v; want true", got, err)
+	}
+	if got := c.VariableMap["ratio"]; got != 0.5 {
+		t.Fatalf("ratio = %#v, want 0.5", got)
+	}
+	if got := c.VariableMap["ids"]; !reflect.DeepEqual(got, []string{"10000000", "2"}) {
+		t.Fatalf("ids = %#v, want [10000000 2]", got)
+	}
+}
+
 func TestTypedExtractorKval(t *testing.T) {
 	c := newExtractorChecker()
 	c.UpdateVariableMapExtractor([]poc.Extractors{
@@ -218,9 +243,9 @@ func TestTypedExtractorSharedRegexTwoGroups(t *testing.T) {
 	pattern := `user=(?P<username>[^;]*);pass=(?P<password>.*)$`
 
 	cases := []struct {
-		raw         string
-		wantUser    string
-		wantPass    string
+		raw      string
+		wantUser string
+		wantPass string
 	}{
 		{"success;user=root;pass=root", "root", "root"},
 		{"success;user=admin;pass=", "admin", ""},

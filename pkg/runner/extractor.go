@@ -154,7 +154,9 @@ func (c *Checker) extractJSON(e poc.Extractors, name string, report bool) {
 		return
 	}
 	var doc any
-	if err := json.Unmarshal([]byte(src), &doc); err != nil {
+	dec := json.NewDecoder(strings.NewReader(src))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
 		c.warnExtractor("extractor %q: JSON 解析失败: %v", name, err)
 		c.emitExtractor(name, "", report)
 		return
@@ -438,8 +440,17 @@ func normalizeJSONValue(v any) any {
 			out[k] = jsonScalarToString(it)
 		}
 		return out
+	case json.Number:
+		// 整数保持为 int64，避免 float64 在 {{var}} 替换时被格式化成 1.234567e+06
+		if i, err := t.Int64(); err == nil {
+			return i
+		}
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t.String()
 	default:
-		// string / float64 / bool 原样返回，交给 setVariableValue 判型
+		// string / bool 原样返回，交给 setVariableValue 判型
 		return v
 	}
 }
