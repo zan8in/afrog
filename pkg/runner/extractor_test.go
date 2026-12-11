@@ -243,9 +243,9 @@ func TestTypedExtractorSharedRegexTwoGroups(t *testing.T) {
 	pattern := `user=(?P<username>[^;]*);pass=(?P<password>.*)$`
 
 	cases := []struct {
-		raw      string
-		wantUser string
-		wantPass string
+		raw         string
+		wantUser    string
+		wantPass    string
 	}{
 		{"success;user=root;pass=root", "root", "root"},
 		{"success;user=admin;pass=", "admin", ""},
