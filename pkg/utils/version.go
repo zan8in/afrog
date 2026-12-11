@@ -31,75 +31,42 @@ func vCompareSlice(v1s []string, operator string, v2s []string) bool {
 			v1s = append(v1s, "0")
 		}
 	}
-	switch operator {
-	case "==":
-		if strings.Join(v1s, ".") == strings.Join(v2s, ".") {
-			return true
-		} else {
-			return false
-		}
-	case ">=", "<=":
-		operator = string(operator[0]) // 只取 < 或 >
-		// 因为 operator 包含 =
-		if strings.Join(v1s, ".") == strings.Join(v2s, ".") {
-			return true
-		}
-	}
-
+	cmp := 0
 	for i := 0; i < l; i++ {
-		fs := false // fs flag string 表示是字符, 不能转化为int
-		n1, err := strconv.Atoi(v1s[i])
-		if err != nil {
-			fs = true
-		}
-		n2, err := strconv.Atoi(v2s[i])
-		if err != nil {
-			fs = true
-		}
-		switch operator {
-		case "<":
-			if fs {
-				switch {
-				case v1s[i] == v2s[i]:
-					continue
-				case v1s[i] < v2s[i]:
-					return true
-				case v1s[i] > v2s[i]:
-					return false
-				}
-			} else {
-				switch {
-				case n1 == n2:
-					continue
-				case n1 < n2:
-					return true
-				case n1 > n2:
-					return false
-				}
-			}
-		case ">":
-			if fs {
-				switch {
-				case v1s[i] == v2s[i]:
-					continue
-				case v1s[i] > v2s[i]:
-					return true
-				case v1s[i] < v2s[i]:
-					return false
-				}
-			} else {
-				switch {
-				case n1 == n2:
-					continue
-				case n1 > n2:
-					return true
-				case n1 < n2:
-					return false
-				}
-			}
+		if c := compareVersionSegment(v1s[i], v2s[i]); c != 0 {
+			cmp = c
+			break
 		}
 	}
-	return false
+	switch operator {
+	case "<":
+		return cmp < 0
+	case "<=":
+		return cmp <= 0
+	case ">":
+		return cmp > 0
+	case ">=":
+		return cmp >= 0
+	default:
+		return cmp == 0
+	}
+}
+
+// compareVersionSegment 比较单个版本段：两边都是数字时按数值比较（"05" 与 "5" 相等），
+// 否则按字符串比较。
+func compareVersionSegment(s1, s2 string) int {
+	n1, err1 := strconv.Atoi(s1)
+	n2, err2 := strconv.Atoi(s2)
+	if err1 != nil || err2 != nil {
+		return strings.Compare(s1, s2)
+	}
+	switch {
+	case n1 < n2:
+		return -1
+	case n1 > n2:
+		return 1
+	}
+	return 0
 }
 
 // Compare operator为 < <= > >= ==
