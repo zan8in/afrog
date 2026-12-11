@@ -353,15 +353,29 @@ jobs:
       # 官方 Go 1.27 产物在这些系统上起不来（Go 1.21 起最低要求 Win10 / Server 2016），
       # 所以用补丁 SDK（XTLS/go-win7）单独编一份，包名带 _legacy 后缀与常规包区分。
       # 必须放在 Goreleaser 之后：goreleaser 的 --clean 会清空 dist/。
+      # 正式发版时上传到 release；dry_run 时没有 release，改走 artifact 上传（见下一步）。
       - name: Build legacy Windows (Server 2012 R2 / Win7) package
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'true')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          # push tag 时 GITHUB_REF_NAME 是 vX.Y.Z；dry_run 时是分支名，退回 snapshot 版本号。
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-snapshot"
+          fi
           NAME="afrog_${VERSION}_windows_amd64_legacy"
           make build-win7 VERSION="${VERSION}" GO_WIN7_OUT=_win7_legacy/afrog.exe
           (cd _win7_legacy && zip -q "${NAME}.zip" afrog.exe)
-          gh release upload "${GITHUB_REF_NAME}" "_win7_legacy/${NAME}.zip"
-          rm -rf _win7_legacy
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${DRY_RUN:-false}" != "true" ]; then
+            gh release upload "${GITHUB_REF_NAME}" "_win7_legacy/${NAME}.zip"
+          fi
+
+      - name: Upload legacy artifacts (dry run)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: afrog-legacy-snapshot
+          path: _win7_legacy/*.zip
