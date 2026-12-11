@@ -348,3 +348,20 @@ jobs:
           workdir: .
         env:
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+
+      # Windows Server 2012 R2 / 8.1 / 7（NT 6.1~6.3）用的 legacy 包。
+      # 官方 Go 1.27 产物在这些系统上起不来（Go 1.21 起最低要求 Win10 / Server 2016），
+      # 所以用补丁 SDK（XTLS/go-win7）单独编一份，包名带 _legacy 后缀与常规包区分。
+      # 必须放在 Goreleaser 之后：goreleaser 的 --clean 会清空 dist/。
+      - name: Build legacy Windows (Server 2012 R2 / Win7) package
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="afrog_${VERSION}_windows_amd64_legacy"
+          make build-win7 VERSION="${VERSION}" GO_WIN7_OUT=_win7_legacy/afrog.exe
+          (cd _win7_legacy && zip -q "${NAME}.zip" afrog.exe)
+          gh release upload "${GITHUB_REF_NAME}" "_win7_legacy/${NAME}.zip"
+          rm -rf _win7_legacy
