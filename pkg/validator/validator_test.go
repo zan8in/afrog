@@ -1,6 +1,8 @@
 package validator
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,5 +43,32 @@ expression: true
 	}
 	if !found {
 		t.Fatalf("expected unsupported field 'requests' error, got: %#v", errs)
+	}
+}
+
+func TestValidateSinglePocFile_ArithmeticExpressionPocs(t *testing.T) {
+	files := []string{
+		filepath.Join("..", "..", "pocs", "afrog-pocs", "vulnerability", "yonyou-nc-uploadservlet-rce.yaml"),
+		filepath.Join("..", "..", "pocs", "afrog-pocs", "vulnerability", "apache-ofbiz-xmlrpc-rce.yaml"),
+		filepath.Join("..", "..", "pocs", "afrog-pocs", "CVE", "2023", "CVD-2023-3118.yaml"),
+		filepath.Join("..", "..", "pocs", "afrog-pocs", "vulnerability", "hanwang-e-addvisitdeviceappointmentinfotest-fastjson-rce.yaml"),
+	}
+
+	for _, f := range files {
+		if err := ValidateSinglePocFile(f); err != nil {
+			t.Fatalf("ValidateSinglePocFile(%s) failed: %v", f, err)
+		}
+
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s failed: %v", f, err)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "expr {{rInt1}} + {{rInt2}} || set /a {{rInt1}}+{{rInt2}}") {
+			t.Fatalf("%s missing expected cross-platform arithmetic header", f)
+		}
+		if !strings.Contains(text, "response.body.bcontains(bytes(string(rInt1 + rInt2)))") {
+			t.Fatalf("%s missing expected arithmetic sum expression", f)
+		}
 	}
 }
